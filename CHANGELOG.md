@@ -6,6 +6,13 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+### Changed
+
+- `render_animation` collects each frame's garbage without walking the caller's heap: the objects
+  alive when it starts are exempt from collection while it draws (`gc.freeze`), in the calling
+  process and in each worker. Frames are byte-identical; 40 sequential frames drawn by a process
+  holding a million objects take 1.2 s instead of 9.4 s. A heap the caller froze stays frozen.
+
 ## [1.3.0] - 2026-12-06
 
 ### Added

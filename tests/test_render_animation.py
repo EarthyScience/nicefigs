@@ -59,3 +59,45 @@ def test_render_animation_parallel(tmp_path):
         _demo_draw, 4, tmp_path / "par.gif", fps=4, method="parallel", max_workers=2, dpi=40
     )
     assert out.exists() and out.stat().st_size > 0
+
+
+_live_figures: list[int] = []
+
+
+def _live_figure_count() -> int:
+    import gc
+
+    from matplotlib.figure import Figure
+
+    return sum(isinstance(o, Figure) for o in gc.get_objects())
+
+
+def _cyclic_draw(i):
+    """A frame whose figure only a collection frees, recording the figures alive as it starts."""
+    _live_figures.append(_live_figure_count())
+    fig = _demo_draw(i)
+    fig.self_reference = fig
+    return fig
+
+
+def test_render_animation_frees_each_frame_and_leaves_the_heap_unfrozen(tmp_path):
+    import gc
+
+    _live_figures.clear()
+    frozen = gc.get_freeze_count()  # the interpreter's own, from Python 3.12 on
+    nf.render_animation(_cyclic_draw, 5, tmp_path / "seq.gif", fps=4, method="sequential", dpi=30)
+    assert len(set(_live_figures)) == 1  # no frame's figure outlives it
+    assert gc.get_freeze_count() == frozen
+
+
+def test_render_animation_keeps_a_heap_the_caller_froze(tmp_path):
+    import gc
+
+    from nicefigs.animation import _INTERPRETER_FROZEN
+
+    gc.freeze()
+    try:
+        nf.render_animation(_demo_draw, 2, tmp_path / "seq.gif", fps=4, method="sequential", dpi=30)
+        assert gc.get_freeze_count() > _INTERPRETER_FROZEN
+    finally:
+        gc.unfreeze()

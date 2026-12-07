@@ -9,9 +9,11 @@ with :func:`stitch_frames`; use it for expensive or multi-panel frames.
 
 from __future__ import annotations
 
+import gc
 import os
 import subprocess
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
@@ -256,8 +258,6 @@ def _stitch_gif(frame_dir: str | os.PathLike, path: Path, *, fps: float, pattern
 
 def _render_one(draw: Callable[[int], Figure], i: int, out_path: str, dpi: float, headless: bool) -> str:
     """Draw frame ``i`` and save it to ``out_path``; module-level so it pickles to workers."""
-    import gc
-
     if headless:
         import matplotlib
 
@@ -268,6 +268,28 @@ def _render_one(draw: Callable[[int], Figure], i: int, out_path: str, dpi: float
     del fig
     gc.collect()
     return out_path
+
+
+#: Objects the interpreter itself keeps frozen (none before Python 3.12), so a count above it is the caller's.
+_INTERPRETER_FROZEN = gc.get_freeze_count()
+
+
+@contextmanager
+def _frozen_heap() -> Iterator[None]:
+    """Exempt the objects alive on entry from garbage collection until exit.
+
+    A frame's figure holds reference cycles, so each frame ends with a collection; this keeps
+    that collection to the frame's own objects rather than the whole heap of a caller holding
+    large data. A heap the caller already froze is left as it is.
+    """
+    if gc.get_freeze_count() > _INTERPRETER_FROZEN:
+        yield
+        return
+    gc.freeze()
+    try:
+        yield
+    finally:
+        gc.unfreeze()
 
 
 def render_animation(
@@ -314,7 +336,7 @@ def render_animation(
             from concurrent.futures import ProcessPoolExecutor
 
             mw = max_workers or min(n_frames, (os.cpu_count() or 4), 8)
-            with ProcessPoolExecutor(max_workers=mw) as ex:
+            with ProcessPoolExecutor(max_workers=mw, initializer=gc.freeze) as ex:
                 futures = [
                     ex.submit(_render_one, draw, i, os.path.join(td, pattern % i), dpi, True)
                     for i in range(n_frames)
@@ -322,6 +344,7 @@ def render_animation(
                 for f in futures:
                     f.result()
         else:
-            for i in range(n_frames):
-                _render_one(draw, i, os.path.join(td, pattern % i), dpi, False)
+            with _frozen_heap():
+                for i in range(n_frames):
+                    _render_one(draw, i, os.path.join(td, pattern % i), dpi, False)
         return stitch_frames(td, path, fps=fps, pattern=pattern, crf=crf, preset=preset)
