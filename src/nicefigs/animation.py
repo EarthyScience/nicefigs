@@ -270,6 +270,10 @@ def _render_one(draw: Callable[[int], Figure], i: int, out_path: str, dpi: float
     return out_path
 
 
+#: Objects the interpreter itself keeps frozen (none before Python 3.12), so a count above it is the caller's.
+_INTERPRETER_FROZEN = gc.get_freeze_count()
+
+
 @contextmanager
 def _frozen_heap() -> Iterator[None]:
     """Exempt the objects alive on entry from garbage collection until exit.
@@ -278,7 +282,7 @@ def _frozen_heap() -> Iterator[None]:
     that collection to the frame's own objects rather than the whole heap of a caller holding
     large data. A heap the caller already froze is left as it is.
     """
-    if gc.get_freeze_count():
+    if gc.get_freeze_count() > _INTERPRETER_FROZEN:
         yield
         return
     gc.freeze()
