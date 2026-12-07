@@ -263,7 +263,10 @@ def _render_one(draw: Callable[[int], Figure], i: int, out_path: str, dpi: float
 
         matplotlib.use("Agg")
     fig = draw(i)
-    fig.savefig(out_path, dpi=dpi)
+    # A frame lives until ffmpeg decodes it, so the fastest zlib level: same pixels, a
+    # fraction of the default level's encode time.
+    png = out_path.lower().endswith(".png")
+    fig.savefig(out_path, dpi=dpi, pil_kwargs={"compress_level": 1} if png else None)
     plt.close(fig)
     del fig
     gc.collect()

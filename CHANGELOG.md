@@ -12,6 +12,11 @@ to [Semantic Versioning](https://semver.org/).
   alive when it starts are exempt from collection while it draws (`gc.freeze`), in the calling
   process and in each worker. Frames are byte-identical; 40 sequential frames drawn by a process
   holding a million objects take 1.2 s instead of 9.4 s. A heap the caller froze stays frozen.
+- `tri_map` reuses the triangulation of a mesh it has just drawn: a redraw with the same nodes,
+  non-finite nodes, projection and `max_edge_frac` skips the projection and Delaunay step (a few
+  meshes kept per process). `render_animation` writes its temporary PNG frames at zlib level 1.
+  Pixels and videos are unchanged; a 40 962-node Gouraud map frame renders in 0.43 s instead of
+  0.74 s (24 sequential frames, md5-identical MP4).
 
 ## [1.3.0] - 2026-12-06
 
