@@ -90,3 +90,40 @@ def test_tri_map_global_projected_masks_wrapping():
     xt = lon[tri.triangles]
     span = xt.max(1) - xt.min(1)
     assert (span > 180).any()  # such triangles exist and must be masked out
+
+
+def _tri_map_pixels(lon, lat, values, **kw):
+    """RGBA pixels of one small Robinson tri_map panel, Gouraud-shaded on a fixed scale."""
+    fig = plt.figure(figsize=(3, 2), dpi=60)
+    ax, ccrs = nf.make_map_axes(fig, 111)
+    nf.tri_map(lon, lat, values, ax=ax, ccrs=ccrs, method="tripcolor", vmin=-2, vmax=2, **kw)
+    fig.canvas.draw()
+    pixels = np.asarray(fig.canvas.buffer_rgba()).copy()
+    plt.close(fig)
+    return pixels
+
+
+def test_tri_map_redraw_of_a_mesh_matches_its_first_draw():
+    # An animation redraws one mesh per frame; whatever was drawn in between, a mesh's
+    # pixels must not depend on what came before it.
+    pytest.importorskip("cartopy")
+    lon, lat, v = npd.icosahedral_field(n=1717)
+    first = _tri_map_pixels(lon, lat, v)
+    other_lon, other_lat, other_v = npd.icosahedral_field(n=1203, seed=4)
+    _tri_map_pixels(other_lon, other_lat, other_v)
+    assert np.array_equal(_tri_map_pixels(lon, lat, v), first)
+    assert not np.array_equal(_tri_map_pixels(lon, lat, v, max_edge_frac=0.02), first)
+
+
+def test_tri_map_non_finite_nodes_drop_out_of_the_mesh():
+    # Nodes with a non-finite value are dropped before triangulating, even when the same
+    # mesh was just drawn with every value finite.
+    pytest.importorskip("cartopy")
+    lon, lat, v = npd.icosahedral_field(n=1531)
+    _tri_map_pixels(lon, lat, v)
+    holed = v.copy()
+    holed[(lat > 10) & (lat < 40)] = np.nan
+    finite = np.isfinite(holed)
+    assert np.array_equal(
+        _tri_map_pixels(lon, lat, holed), _tri_map_pixels(lon[finite], lat[finite], v[finite])
+    )

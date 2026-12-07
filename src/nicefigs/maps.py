@@ -10,6 +10,9 @@ back to plain equirectangular axes.
 
 from __future__ import annotations
 
+import hashlib
+import threading
+from collections import OrderedDict
 from collections.abc import Mapping, Sequence
 from functools import lru_cache
 from types import ModuleType
@@ -730,7 +733,9 @@ def tri_map(
 
     The triangulation is built in projected coordinates, and triangles whose
     longest edge exceeds ``max_edge_frac`` of the map width are masked, so no
-    triangle smears across the antimeridian or the poles.
+    triangle smears across the antimeridian or the poles. Redrawing the same mesh
+    (same nodes, non-finite nodes and projection), as every frame of an animation
+    does, reuses the triangulation instead of building it again.
 
     Args:
         ax: Map axes; a Robinson map figure is created if ``None``.
@@ -754,28 +759,13 @@ def tri_map(
         ``(ax, mappable)``: the axes and the contour set or ``PolyCollection`` mappable.
     """
     ax, ccrs = _layer_axes(ax, ccrs)
-    from matplotlib.tri import Triangulation
-
     lon = np.asarray(lon, dtype=float)
     lat = np.asarray(lat, dtype=float)
     values = np.asarray(values, dtype=float)
     finite = np.isfinite(values) & np.isfinite(lon) & np.isfinite(lat)
-    lon, lat, values = lon[finite], lat[finite], values[finite]
-
-    # Points are projected here, so the plot call needs no ``transform``.
-    if ccrs is not None:
-        pts = ax.projection.transform_points(ccrs.PlateCarree(), lon, lat)
-        x, y = pts[:, 0], pts[:, 1]
-        ok = np.isfinite(x) & np.isfinite(y)
-        x, y, values = x[ok], y[ok], values[ok]
-    else:
-        x, y = lon, lat
-
-    tri = Triangulation(x, y)
-    xt, yt = x[tri.triangles], y[tri.triangles]
-    edges = np.sqrt((xt - np.roll(xt, 1, 1)) ** 2 + (yt - np.roll(yt, 1, 1)) ** 2).max(1)
-    width = np.nanmax(x) - np.nanmin(x)
-    tri.set_mask(edges > max_edge_frac * width)
+    projection = ax.projection if ccrs is not None else None
+    nodes, tri = _map_triangulation(lon, lat, finite, projection, ccrs, max_edge_frac)
+    values = values[nodes]
 
     kw = dict(kw, cmap=resolve_cmap(cmap))
     if norm is not None:
@@ -785,6 +775,70 @@ def tri_map(
     if method == "tripcolor":
         return ax, ax.tripcolor(tri, values, shading="gouraud", rasterized=True, **kw)
     return ax, ax.tricontourf(tri, values, levels=levels, **kw)
+
+
+#: Triangulations :func:`tri_map` built most recently, newest last; see :func:`_map_triangulation`.
+_TRIANGULATIONS: OrderedDict[tuple, tuple[np.ndarray, Any]] = OrderedDict()
+_TRIANGULATIONS_KEPT = 4
+_TRIANGULATIONS_LOCK = threading.Lock()
+
+
+def _digest(a: np.ndarray) -> bytes:
+    """A content hash of array *a*, its shape and dtype included."""
+    h = hashlib.blake2b(digest_size=16)
+    h.update(repr((a.shape, a.dtype.str)).encode())
+    h.update(np.ascontiguousarray(a).tobytes())
+    return h.digest()
+
+
+def _map_triangulation(
+    lon: np.ndarray,
+    lat: np.ndarray,
+    finite: np.ndarray,
+    projection: Any,
+    ccrs: ModuleType | None,
+    max_edge_frac: float,
+) -> tuple[np.ndarray, Any]:
+    """The masked triangulation :func:`tri_map` draws on, and the nodes it keeps.
+
+    Built in *projection* coordinates (plain lon/lat when ``None``) over the nodes where
+    *finite* holds, with triangles longer than *max_edge_frac* of the map width masked.
+    A mesh redrawn with the same nodes, mask and projection -- every frame of an
+    animation -- reuses the triangulation built for it rather than repeating the Delaunay
+    step; the few kept are per process, since a triangulation does not pickle.
+
+    Returns:
+        ``(nodes, tri)``: indices into *lon* of the triangulation's nodes, in its order, and
+        the masked :class:`~matplotlib.tri.Triangulation`. Treat both as read-only.
+    """
+    key = (_digest(lon), _digest(lat), _digest(finite), projection, float(max_edge_frac))
+    with _TRIANGULATIONS_LOCK:
+        hit = _TRIANGULATIONS.get(key)
+        if hit is not None:
+            _TRIANGULATIONS.move_to_end(key)
+            return hit
+    from matplotlib.tri import Triangulation
+
+    nodes = np.flatnonzero(finite)
+    # Points are projected here, so the plot call needs no ``transform``.
+    if projection is not None:
+        pts = projection.transform_points(ccrs.PlateCarree(), lon[nodes], lat[nodes])
+        x, y = pts[:, 0], pts[:, 1]
+        ok = np.isfinite(x) & np.isfinite(y)
+        nodes, x, y = nodes[ok], x[ok], y[ok]
+    else:
+        x, y = lon[nodes], lat[nodes]
+
+    tri = Triangulation(x, y)
+    xt, yt = x[tri.triangles], y[tri.triangles]
+    edges = np.sqrt((xt - np.roll(xt, 1, 1)) ** 2 + (yt - np.roll(yt, 1, 1)) ** 2).max(1)
+    width = np.nanmax(x) - np.nanmin(x)
+    tri.set_mask(edges > max_edge_frac * width)
+    with _TRIANGULATIONS_LOCK:
+        _TRIANGULATIONS[key] = (nodes, tri)
+        while len(_TRIANGULATIONS) > _TRIANGULATIONS_KEPT:
+            _TRIANGULATIONS.popitem(last=False)
+    return nodes, tri
 
 
 _LON_NAMES = ("lon", "longitude", "x", "nav_lon", "xc", "clon")
